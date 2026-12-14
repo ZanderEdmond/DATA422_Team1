@@ -2,7 +2,7 @@
 
 **Research Question:** How does weather sensitivity to flight delays and cancellations vary between a large hub airport (SEA) and smaller regional airports (GEG, PSC, BLI) in Washington State?
 
-**Team Members:** Isaac-Jacob Sanchez, Megan Macaulay, Omar Ibrahim, Zander Edmond
+**Team Members:** Isaac-Jacob Sanchez, Omar Ibrahim, Zander Edmond
 
 ## Data Sources & Verified Checks
 
