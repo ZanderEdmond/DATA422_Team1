@@ -1,0 +1,197 @@
+---
+title: "Problem Set 3: Data Exploration Report"
+subtitle: "Weather Sensitivity of Flight Delays and Cancellations at Washington Airports"
+author: "DATA422 Team 1 — Pullman 1"
+date: "November 1, 2026"
+output:
+  html_document:
+    toc: true
+    toc_depth: 2
+    number_sections: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+library(tidyverse)
+library(lubridate)
+library(knitr)
+```
+
+# Introduction and problem statement
+
+Our research question is: **How does weather sensitivity to flight delays and cancellations vary between a large hub airport and smaller regional airports in Washington State?** This report compares Seattle-Tacoma International Airport (SEA) with Spokane (GEG), Pasco (PSC), and Bellingham (BLI), using flight-performance and weather data for January 1 through July 9, 2026.
+
+The main outcomes are departure delay, a delay indicator defined as a departure delay of at least 15 minutes, and flight cancellation. This is exploratory analysis; descriptive associations do not establish that weather caused a delay or cancellation.
+
+Data sources:
+- BTS Reporting Carrier On-Time Performance: <https://transtats.bts.gov/>
+- NOAA NCEI Local Climatological Data: <https://www.ncei.noaa.gov/products/land-based-station/local-climatological-data>
+
+# Data engineering overview
+
+The team's documentation describes three source tables: BTS flight records, a team-built airport-to-weather-station lookup, and NOAA Local Climatological Data. The lookup connects BTS airport codes to NOAA station IDs and carries the airport group used in the comparison. The intended join path is `Flights.ORIGIN` to `Airport_Lookup.AIRPORT_CODE`, then `Airport_Lookup.STATION_ID` to `Weather.STATION`.
+
+The source documentation describes both daily weather summaries and hourly observations aligned to the nearest observation at or before departure. **Verify which method was used in the actual data-preparation code before interpreting weather effects.**
+
+## Load the analysis data
+
+Place the team's verified joined analysis table at `Data/processed/Flights_Weather.csv`. It should contain one row per flight and, at minimum, the fields listed below. If actual column names differ, update the mapping; do not guess.
+
+```{r load-data}
+data_path <- file.path("Data", "processed", "Flights_Weather.csv")
+if (!file.exists(data_path)) {
+  stop("Missing ", data_path,
+       ". Save the team's verified joined Flights_Weather table there, then knit again.")
+}
+
+flights_weather <- readr::read_csv(data_path, show_col_types = FALSE)
+required_columns <- c("ORIGIN", "FL_DATE", "DEP_DELAY", "CANCELLED", "ANALYSIS_GROUP")
+missing_columns <- setdiff(required_columns, names(flights_weather))
+if (length(missing_columns) > 0) {
+  stop("Missing required columns: ", paste(missing_columns, collapse = ", "))
+}
+
+flights_weather <- flights_weather |>
+  mutate(
+    FL_DATE = as.Date(FL_DATE),
+    delayed_15 = if_else(!is.na(DEP_DELAY) & DEP_DELAY >= 15, 1L, 0L),
+    CANCELLED = as.integer(CANCELLED)
+  )
+glimpse(flights_weather)
+```
+
+## Basic data checks
+
+```{r data-checks}
+data_checks <- tibble(
+  check = c("Rows in joined table", "Missing origin values",
+            "Missing departure delays", "Missing cancellation values",
+            "Dates before study window", "Dates after study window"),
+  result = c(
+    nrow(flights_weather),
+    sum(is.na(flights_weather$ORIGIN)),
+    sum(is.na(flights_weather$DEP_DELAY)),
+    sum(is.na(flights_weather$CANCELLED)),
+    sum(flights_weather$FL_DATE < as.Date("2026-01-01"), na.rm = TRUE),
+    sum(flights_weather$FL_DATE > as.Date("2026-07-09"), na.rm = TRUE)
+  )
+)
+knitr::kable(data_checks, caption = "Basic checks on the joined analysis table")
+```
+
+# Data visualizations
+
+These figures are generated from the supplied joined dataset. Verify that their definitions and sample sizes match the team's submitted RDA 6 graphics before replacing or supplementing those graphics.
+
+## Departure-delay distribution
+
+```{r delay-distribution, fig.cap="Figure 1. Distribution of departure delay among flights with recorded departure delay."}
+flights_weather |>
+  filter(!is.na(DEP_DELAY)) |>
+  ggplot(aes(x = DEP_DELAY)) +
+  geom_histogram(binwidth = 10, color = "white") +
+  coord_cartesian(xlim = c(-60, 180)) +
+  labs(x = "Departure delay (minutes)", y = "Number of flights")
+```
+
+```{r delay-summary}
+delay_summary <- flights_weather |>
+  summarise(
+    n = sum(!is.na(DEP_DELAY)),
+    median_delay = median(DEP_DELAY, na.rm = TRUE),
+    mean_delay = mean(DEP_DELAY, na.rm = TRUE),
+    delayed_15_pct = mean(delayed_15, na.rm = TRUE) * 100
+  )
+knitr::kable(delay_summary, digits = 2,
+             caption = "Departure-delay summary computed from the supplied table")
+```
+
+## Delay and cancellation by airport group
+
+```{r group-rates, fig.cap="Figure 2. Share of flights delayed at least 15 minutes by airport group."}
+group_rates <- flights_weather |>
+  group_by(ANALYSIS_GROUP) |>
+  summarise(
+    flights = n(),
+    delayed_rate = mean(delayed_15, na.rm = TRUE),
+    cancellation_rate = mean(CANCELLED, na.rm = TRUE),
+    .groups = "drop"
+  )
+knitr::kable(group_rates, digits = 4,
+             caption = "Delay and cancellation rates by airport group")
+
+ggplot(group_rates, aes(x = ANALYSIS_GROUP, y = delayed_rate)) +
+  geom_col() +
+  scale_y_continuous(labels = scales::percent) +
+  labs(x = "Airport group", y = "Flights delayed at least 15 minutes")
+```
+
+# Technique 1: Exploratory data analysis and visualization
+
+EDA was selected to examine distributions, outliers, missingness, and differences across airports before fitting models. Departure delay can be skewed, so the median and the proportion meeting the 15-minute threshold are useful alongside the mean. Airport-group summaries and the delay distribution help identify candidate predictors and possible data-quality issues.
+
+Interpret the resulting statistics only after confirming the dataset's filters, weather linkage, and sample counts.
+
+# Technique 2: Categorical data analysis
+
+Categorical analysis was selected because cancellation is a binary outcome and the project compares categorical weather conditions and airport groups. Cross-tabulations and rates can identify conditions that merit further investigation, while counts show whether a percentage is based on few observations.
+
+```{r cancellation-by-group, fig.cap="Figure 3. Cancellation rate by airport group."}
+cancel_by_group <- flights_weather |>
+  group_by(ANALYSIS_GROUP) |>
+  summarise(
+    flights = n(),
+    cancelled = sum(CANCELLED == 1, na.rm = TRUE),
+    cancellation_rate = mean(CANCELLED, na.rm = TRUE),
+    .groups = "drop"
+  )
+knitr::kable(cancel_by_group, digits = 4,
+             caption = "Cancellation counts and rates by airport group")
+
+ggplot(cancel_by_group, aes(x = ANALYSIS_GROUP, y = cancellation_rate)) +
+  geom_col() +
+  scale_y_continuous(labels = scales::percent) +
+  labs(x = "Airport group", y = "Cancellation rate")
+```
+
+Categorical comparisons can guide later classification models, but they do not control for airport traffic, month, airline, or other factors. Include category counts and uncertainty in the final interpretation, especially for rare conditions.
+
+# Technique 3: Geospatial data integration
+
+Geospatial integration was necessary because BTS identifies airports with airport codes while NOAA identifies weather stations with station IDs. The team-built lookup table connects those identifiers and supplies the hub/regional classification. This integration enables flight outcomes to be compared with weather observations assigned to the relevant airport.
+
+Validate that the lookup has one row per airport code and that each flight receives no more than one weather match for the selected matching rule.
+
+```{r join-validation, eval=FALSE}
+airport_lookup <- readr::read_csv(
+  file.path("Data", "processed", "Airport_Lookup.csv"),
+  show_col_types = FALSE
+)
+
+# Airport codes should map to one lookup row.
+airport_lookup |> count(AIRPORT_CODE) |> filter(n > 1)
+
+# Check for missing station assignment or analysis group.
+flights_weather |>
+  summarise(
+    rows = n(),
+    missing_station = sum(is.na(STATION)),
+    missing_group = sum(is.na(ANALYSIS_GROUP))
+  )
+```
+
+# Conclusion and next steps
+
+The exploratory work provides a starting point for testing whether weather-related disruptions differ between the large hub and regional airports. The next phase should verify the weather matching method, reconcile airport-level sample counts, document missing-value and trace-flag handling, and model delay and cancellation outcomes separately. Airport and month differences should be considered, and uncertainty should be reported for rare events and small weather categories.
+
+These findings are descriptive, not causal. Because the comparison includes one large hub and regional airports with unequal flight volumes, airport-specific differences and sample-size imbalance limit generalization.
+
+# Reproducibility notes
+
+This notebook expects the team's **verified joined analysis CSV** at `Data/processed/Flights_Weather.csv`. The raw BTS and NOAA files and original data-cleaning scripts were not included with the materials available when this notebook was prepared. Therefore, this notebook does not claim to reproduce the original RDA 6 figures or statistics exactly. To meet the assignment's reproducibility requirement, include the team's actual data-preparation code and raw input files, confirm the weather matching rule, and knit from a clean R session.
+
+# References
+
+- U.S. Bureau of Transportation Statistics. Reporting Carrier On-Time Performance. <https://transtats.bts.gov/>
+- NOAA National Centers for Environmental Information. Local Climatological Data. <https://www.ncei.noaa.gov/products/land-based-station/local-climatological-data>
+- DATA422 Team 1. Data Readme, Data Dictionary, Data Flow Diagram, and RDA 6: Data Exploration (Ten Graphics and Two Descriptive Tables).
